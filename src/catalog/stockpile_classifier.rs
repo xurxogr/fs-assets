@@ -83,14 +83,20 @@ impl StockpileRules {
 ///
 /// Anything with an item profile is an item, wherever it is stored (e.g.
 /// banners live with structures). Otherwise the category comes from the
-/// blueprint source directory.
-pub fn classify(data: &Map<String, Value>, category: StockpileCategory) -> StockpileRules {
+/// blueprint source directory. `assembled_in_crate` tells whether an assembly
+/// station delivers it in a crate (see
+/// [`crate::catalog::data_table_lookup::parse_crated_assemblies`]).
+pub fn classify(
+    data: &Map<String, Value>,
+    category: StockpileCategory,
+    assembled_in_crate: bool,
+) -> StockpileRules {
     let has_item_profile = data.get("ItemProfileType").is_some_and(is_truthy);
     if has_item_profile || category == StockpileCategory::Items {
         return classify_item(data);
     }
     if category == StockpileCategory::Vehicles {
-        return classify_vehicle(data);
+        return classify_vehicle(data, assembled_in_crate);
     }
     classify_structure(data)
 }
@@ -115,17 +121,19 @@ fn classify_item(data: &Map<String, Value>) -> StockpileRules {
 }
 
 /// Vehicles are stockpilable unless flagged otherwise, and cratable when
-/// built at a vehicle factory, shipyard or aircraft factory.
-fn classify_vehicle(data: &Map<String, Value>) -> StockpileRules {
+/// built at a vehicle factory, shipyard or aircraft factory, or delivered in a
+/// crate by an assembly station.
+fn classify_vehicle(data: &Map<String, Value>, assembled_in_crate: bool) -> StockpileRules {
     let build_type = enum_member(data.get("VehicleBuildType"));
     let code_name = data.get("CodeName").and_then(Value::as_str).unwrap_or("");
+    let factory_built = CRATABLE_VEHICLE_BUILD_TYPES.contains(&build_type)
+        && !NON_CRATABLE_VEHICLES.contains(&code_name);
     StockpileRules {
         category: StockpileCategory::Vehicles,
         stockpilable: data
             .get("bIsStockpilable")
             .is_none_or(|v| v == &Value::Bool(true)),
-        cratable: CRATABLE_VEHICLE_BUILD_TYPES.contains(&build_type)
-            && !NON_CRATABLE_VEHICLES.contains(&code_name),
+        cratable: factory_built || assembled_in_crate,
     }
 }
 
@@ -161,6 +169,11 @@ mod tests {
 
     fn map(value: Value) -> Map<String, Value> {
         value.as_object().unwrap().clone()
+    }
+
+    /// Rules of an entry no assembly station delivers in a crate.
+    fn classify(data: &Map<String, Value>, category: StockpileCategory) -> StockpileRules {
+        super::classify(data, category, false)
     }
 
     // ===== StockpileCategory =====
@@ -281,6 +294,13 @@ mod tests {
         }
         let data = map(json!({"VehicleBuildType": "EVehicleBuildType::Garage"}));
         assert!(!classify(&data, StockpileCategory::Vehicles).cratable);
+    }
+
+    #[test]
+    fn vehicle_assembled_in_a_crate_is_cratable() {
+        let data = map(json!({"CodeName": "AircraftFighterC"}));
+        assert!(super::classify(&data, StockpileCategory::Vehicles, true).cratable);
+        assert!(!super::classify(&data, StockpileCategory::Vehicles, false).cratable);
     }
 
     #[test]

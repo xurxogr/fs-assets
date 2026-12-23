@@ -12,6 +12,7 @@
 //! under `Content` — consistent with
 //! `data_table_lookup::table_object_path` (`"War/Content/Blueprints/Data/{table_name}"`).
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;
@@ -298,6 +299,17 @@ pub fn build_catalog_from_extract_dir_with_progress(
         factory_asset.as_ref(),
         mass_production_asset.as_ref(),
     );
+    let crated_assemblies: HashSet<String> = data_table_lookup::ASSEMBLY_STATION_BLUEPRINTS
+        .iter()
+        .filter_map(|station| {
+            let asset = blueprint_file_loader(station);
+            if asset.is_none() {
+                log::warn!("build-catalog: no {station}: vehicles it crates are not cratable");
+            }
+            asset
+        })
+        .flat_map(|asset| data_table_lookup::parse_crated_assemblies(&asset))
+        .collect();
     let chassis_names = blueprint_file_loader(data_table_lookup::CHASSIS_STRING_TABLE)
         .map(|asset| data_table_lookup::parse_string_table(&asset))
         .unwrap_or_else(|| {
@@ -318,6 +330,7 @@ pub fn build_catalog_from_extract_dir_with_progress(
         blueprints: &blueprints,
         tables,
         production_categories: &production_categories,
+        crated_assemblies: &crated_assemblies,
         chassis_names: &chassis_names,
         loc_service: &loc_service,
     };

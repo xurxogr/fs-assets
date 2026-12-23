@@ -36,7 +36,7 @@
 //! across a whole catalog build is the caller's responsibility, e.g. by
 //! giving the loader closure its own cache.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use serde_json::{json, Map, Value};
@@ -69,6 +69,13 @@ pub const SHIP_DYNAMIC_DATA: &str = "BPShipDynamicData";
 /// Factory blueprint paths, relative to the Blueprints folder (not Data).
 pub const FACTORY_BLUEPRINT: &str = "Structures/BPFactory";
 pub const MASS_PRODUCTION_BLUEPRINT: &str = "Structures/BPMassProduction";
+
+/// Assembly station blueprints whose recipes can deliver the vehicle in a
+/// crate, relative to the Blueprints folder.
+pub const ASSEMBLY_STATION_BLUEPRINTS: &[&str] = &[
+    "Structures/Facilities/BPFacilityVehicleFactory1",
+    "Structures/Facilities/BPFacilityVehicleFactory2",
+];
 
 /// String table of the chassis names, relative to the Blueprints folder.
 pub const CHASSIS_STRING_TABLE: &str = "StringTables/STChassis";
@@ -393,6 +400,36 @@ pub fn get_production_categories<'a>(
         return None;
     }
     categories.get(&code_name.to_lowercase())
+}
+
+/// The lowercase `CodeName`s an assembly station delivers in a crate: the
+/// recipes with a `CrateCodeName`, among its own `AssemblyItems` and those of
+/// each of its `Modifications`.
+pub fn parse_crated_assemblies(asset: &Value) -> HashSet<String> {
+    let Some(props) = find_default_export(asset).and_then(|export| export.get("properties")) else {
+        return HashSet::new();
+    };
+    let modifications = props
+        .get("Modifications")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| entry.get(1));
+    std::iter::once(props)
+        .chain(modifications)
+        .filter_map(|owner| owner.get("AssemblyItems")?.as_array())
+        .flatten()
+        .filter(|recipe| is_code_name(recipe.get("CrateCodeName")))
+        .filter_map(|recipe| recipe.get("CodeName")?.as_str())
+        .map(str::to_lowercase)
+        .collect()
+}
+
+/// Whether a serialized name is set (an unset one is `"None"`).
+fn is_code_name(value: Option<&Value>) -> bool {
+    value
+        .and_then(Value::as_str)
+        .is_some_and(|name| !name.is_empty() && name != "None")
 }
 
 /// Parse the `key -> source text` entries of a string table asset. An asset
@@ -927,6 +964,58 @@ mod tests {
             ]));
             let categories = load_production_categories(Some(&factory), None);
             assert!(get_production_categories(&categories, "RIFLEW").is_some());
+        }
+    }
+
+    mod crated_assemblies_tests {
+        use super::*;
+
+        fn station_asset(properties: Value) -> Value {
+            json!({
+                "imports": [],
+                "exports": [{
+                    "object_name": "Default__BPFacilityVehicleFactory2_C",
+                    "class_index": 0, "super_index": 0, "template_index": 0, "outer_index": 0,
+                    "kind": "normal",
+                    "properties": properties,
+                }],
+            })
+        }
+
+        #[test]
+        fn keeps_only_the_recipes_delivered_in_a_crate() {
+            let asset = station_asset(json!({"AssemblyItems": [
+                {"CodeName": "TrainEngine", "CrateCodeName": "None"},
+                {"CodeName": "TrainCoal"},
+                {"CodeName": "AircraftFighterC", "CrateCodeName": "AircraftCrate"},
+            ]}));
+            assert_eq!(
+                parse_crated_assemblies(&asset),
+                HashSet::from(["aircraftfighterc".to_string()])
+            );
+        }
+
+        #[test]
+        fn includes_the_recipes_of_each_modification() {
+            let asset = station_asset(json!({"Modifications": [
+                ["EFortModificationType::Trains", {"AssemblyItems": [
+                    {"CodeName": "TrainTankC", "CrateCodeName": "None"},
+                ]}],
+                ["EFortModificationType::Aircraft", {"AssemblyItems": [
+                    {"CodeName": "AircraftBomberW", "CrateCodeName": "AircraftCrate"},
+                ]}],
+                ["EFortModificationType::Empty", {}],
+            ]}));
+            assert_eq!(
+                parse_crated_assemblies(&asset),
+                HashSet::from(["aircraftbomberw".to_string()])
+            );
+        }
+
+        #[test]
+        fn is_empty_without_recipes() {
+            assert!(parse_crated_assemblies(&station_asset(json!({}))).is_empty());
+            assert!(parse_crated_assemblies(&json!({"imports": [], "exports": []})).is_empty());
         }
     }
 

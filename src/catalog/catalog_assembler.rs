@@ -19,7 +19,7 @@
 //! loaded through one [`Blueprints`], which extracts each once for the whole
 //! catalog build.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use serde_json::{json, Map, Value};
 
@@ -136,13 +136,16 @@ impl LoadedDataTables {
 
 /// Everything [`assemble_catalog_entry`] needs beyond the blueprint asset
 /// itself: the data tables, the merged production-categories map (see
-/// `data_table_lookup::load_production_categories`), the chassis string table
+/// `data_table_lookup::load_production_categories`), the lowercase `CodeName`s
+/// assembly stations deliver in a crate (see
+/// `data_table_lookup::parse_crated_assemblies`), the chassis string table
 /// (see `data_table_lookup::parse_string_table`), the localization service,
 /// and the referenced blueprints.
 pub struct AssemblerContext<'a> {
     pub blueprints: &'a Blueprints<'a>,
     pub tables: DataTables<'a>,
     pub production_categories: &'a HashMap<String, HashMap<String, String>>,
+    pub crated_assemblies: &'a HashSet<String>,
     pub chassis_names: &'a HashMap<String, String>,
     pub loc_service: &'a LocalizationLookup,
 }
@@ -612,7 +615,8 @@ pub fn assemble_catalog_entry(
     add_subtype_icon(&mut data, &code_name, ammo_table);
     enrich_locales(&mut data, LOCALIZABLE_FIELDS, ctx.loc_service);
     add_production_categories(&mut data, &code_name, ctx.production_categories);
-    add_stockpile_rules(&mut data, category);
+    let assembled_in_crate = ctx.crated_assemblies.contains(&code_name.to_lowercase());
+    add_stockpile_rules(&mut data, category, assembled_in_crate);
 
     Some(Value::Object(data))
 }
@@ -752,8 +756,12 @@ fn mass_production_queue(data: &Map<String, Value>) -> Option<&'static str> {
 
 /// Adds the stockpile rules: `StockpileCategory`, and whether the item is
 /// stored loose (`bIsStockpilable`) and crated (`bIsCratable`).
-fn add_stockpile_rules(data: &mut Map<String, Value>, category: StockpileCategory) {
-    let rules = stockpile_classifier::classify(data, category);
+fn add_stockpile_rules(
+    data: &mut Map<String, Value>,
+    category: StockpileCategory,
+    assembled_in_crate: bool,
+) {
+    let rules = stockpile_classifier::classify(data, category, assembled_in_crate);
     data.insert(
         "StockpileCategory".to_string(),
         json!(rules.category.as_str()),
@@ -841,6 +849,9 @@ mod tests {
         None
     }
 
+    static NO_CRATED_ASSEMBLIES: std::sync::LazyLock<HashSet<String>> =
+        std::sync::LazyLock::new(HashSet::new);
+
     static NO_CHASSIS_NAMES: std::sync::LazyLock<HashMap<String, String>> =
         std::sync::LazyLock::new(HashMap::new);
 
@@ -865,6 +876,7 @@ mod tests {
             blueprints,
             tables: DataTables::default(),
             production_categories: prod_cats,
+            crated_assemblies: &NO_CRATED_ASSEMBLIES,
             chassis_names: &NO_CHASSIS_NAMES,
             loc_service: loc,
         }
@@ -1912,6 +1924,7 @@ mod tests {
                 blueprints: &blueprints,
                 tables,
                 production_categories: &prod_cats,
+                crated_assemblies: &NO_CRATED_ASSEMBLIES,
                 chassis_names: &NO_CHASSIS_NAMES,
                 loc_service: &loc,
             };
@@ -2051,6 +2064,30 @@ mod tests {
                     .unwrap();
             assert_eq!(result["ChassisName"], json!("Rifle"));
             assert_eq!(result["ChassisNameLocales"], json!({"en": "Rifle"}));
+        }
+    }
+
+    mod crated_assemblies_tests {
+        use super::*;
+
+        #[test]
+        fn a_vehicle_assembled_in_a_crate_is_cratable_ignoring_case() {
+            let crated = HashSet::from(["aircraftfighterc".to_string()]);
+            let loc = temp_loc_service();
+            let prod_cats = HashMap::new();
+            let blueprints = Blueprints::new(&no_loader, false);
+            let ctx = AssemblerContext {
+                crated_assemblies: &crated,
+                ..empty_ctx(&blueprints, &loc, &prod_cats)
+            };
+            let is_cratable = |code_name: &str| {
+                let asset = default_blueprint_asset(json!({"CodeName": code_name}));
+                assemble_catalog_entry("/Game/Blueprints/Vehicles/BPTest", &asset, &ctx).unwrap()
+                    ["bIsCratable"]
+                    .clone()
+            };
+            assert_eq!(is_cratable("AircraftFighterC"), json!(true));
+            assert_eq!(is_cratable("TrainEngine"), json!(false));
         }
     }
 
