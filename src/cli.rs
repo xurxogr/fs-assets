@@ -279,8 +279,8 @@ fn print_progress(progress: add_mod::Progress) {
 
 /// `error` and its causes on one line, `: `-separated, the way the CLI and
 /// the Python bindings report it. A cause whose text the previous message
-/// already ends with is skipped: `walkdir`'s errors, for one, repeat their
-/// `io::Error` both in their own message and as their cause.
+/// already ends with is skipped: some errors repeat their cause in their own
+/// message.
 pub fn error_message(error: &anyhow::Error) -> String {
     let mut message = String::new();
     for cause in error.chain() {
@@ -726,6 +726,17 @@ mod tests {
 
     #[test]
     fn error_message_skips_a_cause_the_message_already_ends_with() {
+        let error = anyhow::Error::from(std::io::Error::other("disk full"))
+            .context("writing out.json: disk full")
+            .context("build-catalog failed");
+        assert_eq!(
+            error_message(&error),
+            "build-catalog failed: writing out.json: disk full"
+        );
+    }
+
+    #[test]
+    fn error_message_names_the_directory_that_cannot_be_walked_and_why_once() {
         let missing = std::env::temp_dir().join("fs-assets-no-such-dir-for-test");
         let walk_error = walkdir::WalkDir::new(&missing)
             .into_iter()
@@ -734,7 +745,7 @@ mod tests {
             .unwrap_err();
         let message = error_message(&anyhow::Error::from(walk_error));
         assert!(
-            message.starts_with("IO error for operation on"),
+            message.contains("fs-assets-no-such-dir-for-test"),
             "{message}"
         );
         assert_eq!(message.matches("os error 2").count(), 1, "{message}");
